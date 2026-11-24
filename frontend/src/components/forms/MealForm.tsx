@@ -47,6 +47,8 @@ export type MealDraft = {
   photoIds?: string[];
   confidence?: number;
   warnings?: string[];
+  /** 营养卡片下的说明，默认是 AI 估算的提示 */
+  note?: string;
 };
 
 export function MealForm({ initial, day, draft, onDone }: FormProps<Meal> & { draft?: MealDraft }) {
@@ -132,7 +134,7 @@ export function MealForm({ initial, day, draft, onDone }: FormProps<Meal> & { dr
       {error && <p className="error" role="alert">{error}</p>}
       {prefs.error && <p className="error" role="alert">{prefs.error}</p>}
       {initial?.shared_from && <p className="muted">🤝 与 {initial.shared_from} 共餐</p>}
-      {draft && <NutritionCard items={items} note="AI 粗略估算，仅供参考，可以直接修改下面的内容；改份量会按比例换算。" />}
+      {draft && <NutritionCard items={items} note={draft.note ?? "AI 粗略估算，仅供参考，可以直接修改下面的内容；改份量会按比例换算。"} />}
       {initial && <MealSharePanel meal={initial} onDone={(message) => onDone(message)} />}
       {initial && <NutritionCard items={items} note="这一餐的合计；每种食物的明细见下方。" />}
       {initial && (
