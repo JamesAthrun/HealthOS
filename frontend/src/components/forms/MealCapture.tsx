@@ -2,15 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { GroupedEntries } from "@/components/EntryList";
 import { type MealDraft, MealForm } from "@/components/forms/MealForm";
 import type { FormProps } from "@/components/forms/types";
 import { api, uploadApi } from "@/lib/api";
 import type { Meal } from "@/lib/health";
-import { type Recognition, recognitionItems } from "@/lib/nutrition";
+import { type DraftItem, type Recognition, recognitionItems } from "@/lib/nutrition";
+import { dayKey, dayLabel, MEAL_LABELS, mealEntry, shiftDay } from "@/lib/records";
 import { useAction } from "@/lib/useAction";
 
 type Consent = { granted: boolean };
-type Mode = "choose" | "photo" | "text" | "voice" | "manual";
+type Mode = "choose" | "photo" | "text" | "voice" | "manual" | "recent";
+
+/** “吃过的”列表往前看几天 */
+const RECENT_DAYS = 14;
 
 const ACCEPT = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
 const MAX_PHOTOS = 4;
@@ -42,7 +47,20 @@ function toDraft(result: Recognition, photoIds?: string[]): MealDraft {
   };
 }
 
-/** 新建饮食：拍照 / 文字 / 语音（手机输入法的语音转文字）由 AI 生成草稿，或直接填写；最后都进同一个确认表单 */
+/** 照搬以前的一餐：只复制食物（不带照片和备注），餐次沿用原来的 */
+function copyDraft(meal: Meal): MealDraft {
+  return {
+    mealType: meal.meal_type,
+    items: meal.food_items.map((food) => {
+      const copy: DraftItem & { id?: string } = { ...food };
+      delete copy.id;
+      return copy;
+    }),
+    note: `照搬${dayLabel(dayKey(meal.eaten_at))}的${MEAL_LABELS[meal.meal_type]}，可以改份量、删掉没吃的或再加几样。`,
+  };
+}
+
+/** 新建饮食：拍照 / 文字 / 语音（手机输入法的语音转文字）由 AI 生成草稿，或从吃过的里选、直接填写；最后都进同一个确认表单 */
 export function MealCapture({ day, onDone }: Omit<FormProps<Meal>, "initial">) {
   const { busy, error, setError, run } = useAction();
   const [mode, setMode] = useState<Mode>("choose");
@@ -53,6 +71,7 @@ export function MealCapture({ day, onDone }: Omit<FormProps<Meal>, "initial">) {
   const [hint, setHint] = useState("");
   const [draft, setDraft] = useState<MealDraft | null>(null);
   const [version, setVersion] = useState(0);
+  const [pastMeals, setPastMeals] = useState<Meal[] | null>(null);
   const previewsRef = useRef<string[]>([]);
 
   useEffect(() => {
@@ -111,6 +130,22 @@ export function MealCapture({ day, onDone }: Omit<FormProps<Meal>, "initial">) {
     }, "识别失败，可稍后重试或直接填写");
   }
 
+  function openRecent() {
+    setMode("recent");
+    setError("");
+    if (pastMeals) return;
+    const target = day ?? dayKey(new Date());
+    const from = shiftDay(target, -RECENT_DAYS);
+    void run(async () => {
+      const meals = await api<Meal[]>("/meals");
+      // 只要这一天之前的，列表本来就是按时间倒序
+      setPastMeals(meals.filter((meal) => {
+        const key = dayKey(meal.eaten_at);
+        return key < target && key >= from && meal.food_items.length > 0;
+      }));
+    }, "加载失败，请稍后重试");
+  }
+
   async function grantConsent() {
     await run(async () => setConsent(await api<Consent>("/ai-consent", { method: "PUT" })));
   }
@@ -121,7 +156,7 @@ export function MealCapture({ day, onDone }: Omit<FormProps<Meal>, "initial">) {
     return (
       <div className="stack">
         <button type="button" className="link-button" onClick={() => setDraft(null)}>
-          ‹ {mode === "photo" ? "改照片或说明" : "改一下描述"}
+          ‹ {mode === "photo" ? "改照片或说明" : mode === "recent" ? "换一餐" : "改一下描述"}
         </button>
         {error && <p className="error" role="alert">{error}</p>}
         {mode === "photo" && (
@@ -147,13 +182,34 @@ export function MealCapture({ day, onDone }: Omit<FormProps<Meal>, "initial">) {
   if (mode === "choose") {
     return (
       <div className="stack">
-        <div className="add-grid three">
+        <div className="add-grid">
           <button type="button" onClick={() => setMode("photo")}><span>📷</span>拍照</button>
           <button type="button" onClick={() => setMode("text")}><span>✍️</span>文字</button>
           <button type="button" onClick={() => setMode("voice")}><span>🎤</span>语音</button>
+          <button type="button" onClick={openRecent}><span>🕘</span>吃过的</button>
         </div>
-        <p className="muted">AI 会估算食物、份量、热量和营养素，确认前都可以修改。</p>
+        <p className="muted">AI 会估算食物、份量、热量和营养素；“吃过的”直接照搬前几天的一餐，不用 AI。确认前都可以修改。</p>
         <button type="button" className="link-button" onClick={() => setMode("manual")}>不用 AI，直接填写 ›</button>
+      </div>
+    );
+  }
+
+  if (mode === "recent") {
+    return (
+      <div className="stack">
+        <button type="button" className="link-button" onClick={() => { setMode("choose"); setError(""); }}>‹ 换种方式</button>
+        {error && <p className="error" role="alert">{error}</p>}
+        {!pastMeals && !error && <p className="muted">加载中…</p>}
+        {pastMeals?.length === 0 && <p className="muted">最近 {RECENT_DAYS} 天没有饮食记录。</p>}
+        {pastMeals && pastMeals.length > 0 && (
+          <>
+            <p className="muted">选一餐照搬过来，下一步可以修改。</p>
+            <GroupedEntries
+              entries={pastMeals.map(mealEntry)}
+              onSelect={(entry) => { if (entry.kind === "meal") showDraft(copyDraft(entry.row)); }}
+            />
+          </>
+        )}
       </div>
     );
   }
