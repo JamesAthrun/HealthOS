@@ -2,5 +2,4 @@
 tests/
 scripts/
 **/__pycache__/
-**/._*
 .pytest_cache/
